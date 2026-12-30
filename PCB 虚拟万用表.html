@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>PCB 虚拟万用表</title>
+<meta name="claude:search" content="读取嘉立创 EDA 导出的 Gerber 压缩包，在电路板上点放红黑表笔检测通断，估算载流与耐压，还能放置模拟导线和电池。">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<style>
+:root{--bg:#e9eee9;--fg:#15231c;--card:#fff;--line:#c3cfc6;--gold:#b47c10;color-scheme:light;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0d1712;--fg:#e3ede6;--card:#16241d;--line:#2d4438;--gold:#f0b73a;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0d1712;--fg:#e3ede6;--card:#16241d;--line:#2d4438;--gold:#f0b73a;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.6 system-ui,"PingFang SC","Microsoft YaHei",sans-serif}
+main{display:flex;flex-wrap:wrap;gap:12px;padding:12px}
+#side{flex:1 0 290px;max-width:360px}#view{flex:999 1 340px;min-width:0}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px;margin-bottom:10px}
+#wrap{overflow:hidden;height:76vh;position:relative;background:#06100b;border-radius:12px;touch-action:none}
+canvas{position:absolute;left:0;top:0;transform-origin:0 0;image-rendering:pixelated;cursor:crosshair}
+button,input,select{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:3px 10px}
+button.on{background:var(--gold);border-color:var(--gold);color:#111}
+input[type=number]{width:62px}label{margin-right:10px;white-space:nowrap}
+#meter{background:linear-gradient(#c8d8ac,#aebf92);color:#122010;border:8px solid #e0a21f;border-radius:16px;padding:8px 14px;margin-bottom:10px;min-height:120px}
+#big{font-size:34px;font-weight:800;font-variant-numeric:tabular-nums}
+h1{font-size:19px;margin:0 0 8px}
+</style></head><body><main>
+<div id="side">
+<button id="lang" style="float:right">English</button><h1 data-en="PCB Virtual Multimeter">PCB 虚拟万用表</h1>
+<div id="meter"><div id="big">----</div><div id="info">请导入 Gerber 压缩包</div></div>
+<section><input type="file" id="file" multiple><br><small><span data-en="Left-click: red probe. Right-click: black probe. Wheel zooms, drag pans. Drop a Gerber zip on the board. Keys: F fit, Esc clear probes, Ctrl+Z undo.">左键红表笔，右键黑表笔；滚轮缩放，按住拖动移动。</span></small></section>
+<section><span id="modes"><button data-m="p" class="on" data-en="Probe">表笔</button> <button data-m="w" data-en="Wire">导线</button> <button data-m="b" data-en="Battery">电池</button></span> <input type="number" id="volt" value="3.7" step="0.1"> V
+<br><button id="undo" data-en="Undo">撤销</button> <button id="clear" data-en="Clear">清除</button> <label><input type="checkbox" id="beep" checked><span data-en="Beep">蜂鸣</span></label><div id="list"></div></section>
+<section><label><input type="checkbox" id="padv"><span data-en="Pads only">只看焊盘（实物样子）</span></label><div id="layers"></div><button id="fit" data-en="Fit view">适应窗口</button></section>
+<section><span data-en="Current">电流</span> <input type="number" id="amp" value="5" step="0.5"> A　<span data-en="Temp rise">温升</span> <input type="number" id="dt" value="10"> ℃<br><span data-en="Copper">铜厚</span> <input type="number" id="um" value="35" step="5" min="1"> <span data-en="µm (35 µm = 1 oz)">µm（35 µm = 1 oz）</span><div id="need"></div></section>
+<section><b data-en="Measurement log">测量记录</b><div id="log" style="max-height:140px;overflow:auto;white-space:pre-line"></div></section>
+<small><span data-en="Estimates assume outer-layer copper (IPC-2221) and ignore vias, components and contact resistance. Verify on the real board before powering it.">按外层铜、IPC-2221 估算，不含过孔、元器件和接触电阻。通电前请用实物复核。</span></small>
+</div>
+<div id="view"><section id="bar"><b id="cap"></b> <button id="heatBtn" hidden></button><div id="legend" hidden style="height:8px;border-radius:4px;background:linear-gradient(90deg,#2050ff,#00d0a0,#ffe000,#ff1800)"></div><small id="hinfo"></small></section><div id="wrap"><canvas id="cv"></canvas></div></div>
+</main>
+<script>
+const $=id=>document.getElementById(id),cv=$('cv'),cx=cv.getContext('2d');
+let lang='zh';try{lang=localStorage.getItem('lang')||((navigator.language||'zh').startsWith('zh')?'zh':'en')}catch(e){}
+const T=(z,e)=>lang==='en'?e:z;
+let B=null,mode='p',red=null,black=null,pend=null,neck=null,items=[];
+let heat=null,heatOn=false,line=null,hjob;
+
+function calc(s,v){let i=0;const t=s.replace(/\s/g,'').match(/\d*\.?\d+|\$\d+|[-+xX\/()]/g)||[];
+ const f=()=>{const c=t[i++];if(c==='-')return -f();if(c==='+')return f();if(c==='('){const r=e();i++;return r}return c[0]==='$'?(v[c.slice(1)]||0):+c};
+ const m=()=>{let r=f();while(/^[xX\/]$/.test(t[i]))r=t[i++]==='/'?r/f():r*f();return r};
+ const e=()=>{let r=m();while(t[i]==='+'||t[i]==='-')r=t[i++]==='+'?r+m():r-m();return r};return e()}
+const rot=(p,a,x=0,y=0)=>{a*=Math.PI/180;return p.map(([u,v])=>[x+u*Math.cos(a)-v*Math.sin(a),y+u*Math.sin(a)+v*Math.cos(a)])};
+const box=(w,h)=>[[-w/2,-h/2],[w/2,-h/2],[w/2,h/2],[-w/2,h/2]];
+
+function gerber(text){
+ const ops=[],ap={},mac={};let u=1,dec=5,x=0,y=0,cur=null,interp=1,region=null,clear=false;
+ const flash=(a,X,Y)=>{if(!a)return;const P=(pts,c=clear)=>ops.push({p:pts.map(([i,j])=>[X+i*u,Y+j*u]),c}),C=(i,j,d,c=clear)=>ops.push({l:[[X+i*u,Y+j*u]],w:d*u,c});
+  const q=a.q;if(a.t==='C')C(0,0,q[0]);else if(a.t==='R')P(box(q[0],q[1]));
+  else if(a.t==='O'){const[w,h]=q,d=Math.min(w,h);ops.push({l:[[X-(w-d)/2*u,Y-(h-d)/2*u],[X+(w-d)/2*u,Y+(h-d)/2*u]],w:d*u,c:clear})}
+  else if(a.t==='P')P(rot(Array.from({length:q[1]},(_,k)=>rot([[q[0]/2,0]],360*k/q[1])[0]),q[2]||0));
+  else{const v={};q.forEach((n,k)=>v[k+1]=n);
+   for(const line of mac[a.t]||[]){const d=line.match(/^\$(\d+)=(.*)/);if(d){v[d[1]]=calc(d[2],v);continue}
+    if(line[0]==='0')continue;const n=line.split(',').map(s=>calc(s,v)),c=clear||(n[0]!==7&&n[1]===0);
+    if(n[0]===1){const[p]=rot([[n[3],n[4]]],n[5]||0);C(p[0],p[1],n[2],c)}
+    else if(n[0]===4){const pts=[];for(let k=0;k<=n[2];k++)pts.push([n[3+2*k],n[4+2*k]]);P(rot(pts,n[5+2*n[2]]||0),c)}
+    else if(n[0]===5)P(rot(Array.from({length:n[2]},(_,k)=>rot([[n[5]/2,0]],360*k/n[2],n[3],n[4])[0]),n[6]||0),c);
+    else if(n[0]===20){const[,,w,a1,b1,a2,b2,r]=n,L=Math.hypot(a2-a1,b2-b1)||1,i=-(b2-b1)/L*w/2,j=(a2-a1)/L*w/2;P(rot([[a1+i,b1+j],[a2+i,b2+j],[a2-i,b2-j],[a1-i,b1-j]],r||0),c)}
+    else if(n[0]===21)P(rot(box(n[2],n[3]).map(([i,j])=>[i+n[4],j+n[5]]),n[6]||0),c)}}};
+ const tok=text.match(/%[^%]*%|[^*%]+\*/g)||[];
+ for(let s of tok){s=s.replace(/[\r\n]/g,'');let m;
+  if(s[0]==='%'){const body=s.slice(1,-1).split('*').filter(Boolean);
+   if(body[0].startsWith('AM'))mac[body[0].slice(2)]=body.slice(1).map(t=>t.trim());
+   else for(const b of body){if(m=b.match(/^FS.*X\d(\d)/))dec=+m[1];else if(b.startsWith('MOIN'))u=25.4;else if(b.startsWith('LP'))clear=b[2]==='C';
+    else if(m=b.match(/^ADD(\d+)([^,]+),?(.*)/))ap[m[1]]={t:m[2],q:m[3]?m[3].split('X').map(Number):[]}}
+   continue}
+  s=s.slice(0,-1);if(s.startsWith('G04'))continue;
+  if(s==='G36'){region=[];continue}
+  if(s==='G37'){if(region.length>2)ops.push({p:region,c:clear});region=null;continue}
+  if(m=s.match(/^G0?([123])(?!\d)/))interp=+m[1];
+  if(m=s.match(/D0*([1-9]\d+)$/)){cur=ap[m[1]];continue}
+  if(!/[XYIJ]|D0?[123]/.test(s))continue;
+  const g=k=>{const r=s.match(new RegExp(k+'([+-]?\\d+)'));return r?r[1]/10**dec*u:null};
+  const nx=g('X')??x,ny=g('Y')??y,d=+(s.match(/D0?([123])$/)||[0,1])[1];
+  if(d===3)flash(cur,nx,ny);
+  else if(d===2){if(region){if(region.length>2)ops.push({p:region,c:clear});region=[[nx,ny]]}}
+  else{let pts=[[x,y]];
+   if(interp>1){const ox=x+(g('I')||0),oy=y+(g('J')||0),r=Math.hypot(x-ox,y-oy),a=Math.atan2(y-oy,x-ox);let da=Math.atan2(ny-oy,nx-ox)-a;
+    if(interp===2&&da>=-1e-6)da-=2*Math.PI;if(interp===3&&da<=1e-6)da+=2*Math.PI;
+    const n=Math.ceil(Math.abs(da)*24)+1;for(let k=1;k<n;k++)pts.push([ox+r*Math.cos(a+da*k/n),oy+r*Math.sin(a+da*k/n)])}
+   pts.push([nx,ny]);
+   if(region){if(!region.length)region.push(pts[0]);region.push(...pts.slice(1))}
+   else if(cur)ops.push({l:pts,w:(cur.q[0]||.1)*u,c:clear})}
+  x=nx;y=ny}
+ return ops}
+
+function drill(text){
+ const holes=[],tool={};let u=1,d=0,x=0,y=0,lz=true,down=false,route=false;
+ const num=s=>{if(s.includes('.'))return s*u;const sg=s[0]==='-'?-1:1;s=s.replace(/^[+-]/,'');const n=u===1?6:6;if(lz)s=s.padEnd(n,'0');return sg*s/(u===1?1000:10000)*u};
+ for(const line of text.split(/\r?\n/)){let m;
+  if(/^(INCH|M72)/.test(line))u=25.4;if(/,TZ/.test(line))lz=false;
+  if(m=line.match(/^T0*(\d+).*?C([\d.]+)/)){tool[m[1]]=m[2]*u;continue}
+  if(m=line.match(/^T0*(\d+)/)){d=tool[m[1]]||.3;continue}
+  if(line.startsWith('M15'))down=true;if(/^M1[67]/.test(line))down=false;
+  if(line.startsWith('G00'))route=true;if(line.startsWith('G05'))route=false;
+  if(!/^(G0[0-3])?[XY]/.test(line))continue;
+  const px=x,py=y;if(m=line.match(/X([+-]?[\d.]+)/))x=num(m[1]);if(m=line.match(/Y([+-]?[\d.]+)/))y=num(m[1]);
+  const g=line.match(/(.*)G85(.*)/);
+  if(g){const a=g[1],b=g[2],v=(s,k,def)=>{const r=s.match(new RegExp(k+'([+-]?[\\d.]+)'));return r?num(r[1]):def};const x1=v(a,'X',px),y1=v(a,'Y',py);x=v(b,'X',x1);y=v(b,'Y',y1);holes.push({x:x1,y:y1,x2:x,y2:y,d})}
+  else if(route){if(down)holes.push({x:px,y:py,x2:x,y2:y,d})}
+  else holes.push({x,y,x2:x,y2:y,d})}
+ return holes}
+
+async function load(files){
+ const all=[];
+ for(const f of files){if(/\.zip$/i.test(f.name)){const z=await JSZip.loadAsync(f);for(const e of Object.values(z.files))if(!e.dir)all.push([e.name,await e.async('string')])}else all.push([f.name,await f.text()])}
+ const layers=[],masks={},holes=[];let edge=[];
+ for(const[n,t]of all){
+  if(/\.(gtl|gbl|g\d+)$/i.test(n))layers.push({n,side:/gtl$/i.test(n)?0:/gbl$/i.test(n)?1:2,ops:gerber(t)});
+  else if(/\.(gts|gbs)$/i.test(n))masks[/gts$/i.test(n)?0:1]=gerber(t);
+  else if(/\.(gko|gm1)$/i.test(n))edge=gerber(t);
+  else if(/\.(drl|xln)$/i.test(n))drill(t).forEach(h=>holes.push({...h,np:/npth/i.test(n)}))}
+ if(!layers.length)throw Error(T('没有找到铜层文件（.GTL / .GBL）','No copper layer files (.GTL / .GBL) found'));
+ layers.sort((a,b)=>(a.side===0?-1:a.side===1?99:1)-(b.side===0?-1:b.side===1?99:1));
+ let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;
+ for(const L of layers)for(const o of L.ops)for(const[x,y]of o.p||o.l){x0=Math.min(x0,x);y0=Math.min(y0,y);x1=Math.max(x1,x);y1=Math.max(y1,y)}
+ x0-=1;y0-=1;x1+=1;y1+=1;
+ const s=Math.min(24,1600/Math.max(x1-x0,y1-y0)),W=Math.ceil((x1-x0)*s),H=Math.ceil((y1-y0)*s),N=W*H,X=x=>(x-x0)*s,Y=y=>(y1-y)*s;
+ const path=(g,p)=>{g.beginPath();p.forEach(([x,y],i)=>i?g.lineTo(X(x),Y(y)):g.moveTo(X(x),Y(y)))};
+ const raster=(ops,np)=>{const c=mk(W,H),g=c.getContext('2d',{willReadFrequently:true});g.lineCap=g.lineJoin='round';g.fillStyle=g.strokeStyle='#fff';
+  for(const o of ops){g.globalCompositeOperation=o.c?'destination-out':'source-over';
+   if(o.p){path(g,o.p);g.fill()}else if(o.l.length===1){g.beginPath();g.arc(X(o.l[0][0]),Y(o.l[0][1]),o.w*s/2,0,7);g.fill()}else{path(g,o.l);g.lineWidth=Math.max(1,o.w*s);g.stroke()}}
+  g.globalCompositeOperation='destination-out';
+  if(np)for(const h of holes.filter(h=>h.np)){path(g,[[h.x,h.y],[h.x2+1e-4,h.y2]]);g.lineWidth=h.d*s;g.stroke()}
+  const a=g.getImageData(0,0,W,H).data,m=new Uint8Array(N);for(let i=0;i<N;i++)m[i]=a[i*4+3]>127;return m};
+ let count=0;
+ for(const L of layers){const a=raster(L.ops,true),lab=new Int32Array(N),st=[];
+  for(let i=0;i<N;i++)if(a[i]&&!lab[i]){lab[i]=++count;st.push(i);
+   while(st.length){const p=st.pop();for(const q of[p%W?p-1:-1,p%W<W-1?p+1:-1,p-W,p+W])if(q>=0&&q<N&&!lab[q]&&a[q]){lab[q]=count;st.push(q)}}}
+  L.lab=lab;L.dist=dt(W,H,i=>!lab[i]);L.mask=masks[L.side]?raster(masks[L.side]):null;L.on=true}
+ const par=Array.from({length:count+1},(_,i)=>i),vias=[];
+ for(const h of holes.filter(h=>!h.np)){const ring=[],r=(h.d/2+.1)*s,len=Math.ceil(Math.hypot(h.x2-h.x,h.y2-h.y)*s/3);
+  for(let k=0;k<=len;k++){const t=len?k/len:0,cX=X(h.x+(h.x2-h.x)*t),cY=Y(h.y+(h.y2-h.y)*t);
+   for(let a=0;a<6.28;a+=.3){const px=Math.round(cX+r*Math.cos(a)),py=Math.round(cY+r*Math.sin(a));
+    if(px>=0&&px<W&&py>=0&&py<H)layers.forEach((L,l)=>{const i=py*W+px;if(L.lab[i])ring.push([l*N+i,L.lab[i]])})}}
+  ring.forEach(q=>par[find(par,q[1])]=find(par,ring[0][1]));if(ring.length)vias.push({ring:ring.map(q=>q[0]),lab:ring[0][1]})}
+ B={layers,holes,vias,par,W,H,N,s,X,Y,edge,path,cache:new Map(),memo:new Map()};red=black=pend=neck=null;items=[];cv.width=W;cv.height=H;
+ $('layers').innerHTML='';layers.forEach(L=>{const l=document.createElement('label'),c=document.createElement('input');c.type='checkbox';c.checked=true;c.onchange=()=>{L.on=c.checked;draw()};const n=document.createElement('span'),ext=L.n.split('.').pop();n.dataset.en=L.side===0?'Top':L.side===1?'Bottom':'Inner '+ext;n.textContent=L.side===0?'顶层':L.side===1?'底层':'内层 '+ext;l.append(c,n);$('layers').append(l)});
+ fit();setLang();$('log').textContent=''}
+
+const mk=(w,h)=>Object.assign(document.createElement('canvas'),{width:w,height:h});
+function find(p,i){while(p[i]!==i)i=p[i]=p[p[i]];return i}
+function dt(W,H,zero){const d=new Float32Array(W*H);for(let i=0;i<d.length;i++)d[i]=zero(i)?0:1e6;
+ for(const s of[1,-1])for(let k=0;k<d.length;k++){const i=s>0?k:d.length-1-k;if(!d[i])continue;const x=i%W,y=i/W|0,a=x-s,b=x+s,r=y-s,o=i-s*W;let v=d[i];
+  if(a>=0&&a<W)v=Math.min(v,d[i-s]+1);
+  if(r>=0&&r<H){v=Math.min(v,d[o]+1);if(a>=0&&a<W)v=Math.min(v,d[o-s]+1.414);if(b>=0&&b<W)v=Math.min(v,d[o+s]+1.414)}d[i]=v}return d}
+
+function probeAt(px,py){const{layers,W,H,s,N}=B,pad=$('padv').checked;
+ for(let l=0;l<layers.length;l++){const L=layers[l];if(!L.on)continue;const k=py*W+px,lab=L.lab[k];
+  if(lab&&(!pad||L.mask&&L.mask[k])){let best=k;const r=Math.round(s);
+   for(let y=Math.max(0,py-r);y<Math.min(H,py+r);y++)for(let x=Math.max(0,px-r);x<Math.min(W,px+r);x++){const i=y*W+x;if(L.lab[i]===lab&&L.dist[i]>L.dist[best])best=i}
+   return{x:px,y:py,i:l*N+best,lab}}
+  if(pad)break}
+ return{lab:0}}
+const base=p=>find(B.par,p.lab);
+function netFn(){const p=B.par.slice();for(const w of items)if(w.t==='w')p[find(p,base(w.a))]=find(p,base(w.b));return q=>find(p,base(q))}
+
+function widest(a,b){const{layers,W,N,par}=B,net=base(a),bk=[];
+ layers.forEach((L,l)=>{for(let i=0;i<N;i++)if(L.lab[i]&&find(par,L.lab[i])===net)(bk[L.dist[i]*2|0]||=[]).push(l*N+i)});
+ const T=layers.length*N,up=new Int32Array(T+B.vias.length).fill(-1),at=new Map();
+ B.vias.forEach((v,k)=>{up[T+k]=T+k;v.ring.forEach(i=>(at.get(i)||at.set(i,[]).get(i)).push(T+k))});
+ const join=(p,q)=>{if(up[q]>=0)up[find(up,p)]=find(up,q)};
+ for(let k=bk.length-1;k>=0;k--)for(const p of bk[k]||[]){up[p]=p;const i=p%N;
+  if(i%W)join(p,p-1);if(i%W<W-1)join(p,p+1);if(i>=W)join(p,p-W);if(i<N-W)join(p,p+W);
+  const v=at.get(p);if(v)v.forEach(q=>join(p,q));
+  if(up[a.i]>=0&&up[b.i]>=0&&find(up,a.i)===find(up,b.i))return{w:Math.max(1,k-1)/B.s,p:i}}
+ return{w:0}}
+
+function gap(A,Bn){const{layers,W,H,N,par}=B;let m=1e6;
+ for(const L of layers){const d=dt(W,H,i=>L.lab[i]&&find(par,L.lab[i])===A);for(let i=0;i<N;i++)if(d[i]<m&&L.lab[i]&&find(par,L.lab[i])===Bn)m=d[i]}
+ return m<1e6?Math.max(0,m-1)/B.s:null}
+const memo=(k,f)=>B.memo.has(k)?B.memo.get(k):(B.memo.set(k,f()),B.memo.get(k));
+const k0=()=>.048*Math.pow(+$('dt').value||10,.44);
+
+let job,ac;
+function beep(){if(!$('beep').checked)return;ac||=new AudioContext();const o=ac.createOscillator(),g=ac.createGain();g.gain.value=.08;o.frequency.value=2000;o.connect(g).connect(ac.destination);o.start();o.stop(ac.currentTime+.12)}
+function bar(msg){$('cap').textContent=line?T('本线路最大过流能力 ','Max current for this path: ')+line.max.toFixed(1)+' A'+T(`（最窄 ${line.w.toFixed(2)} mm）`,` (narrowest ${line.w.toFixed(2)} mm)`)+(line.over?T(' ⚠ 过流！',' ⚠ OVERLOAD'):''):msg||T('红黑表笔接到同一线路后，这里显示过流能力','Put both probes on one net to see its current limit');
+ $('cap').style.color=line&&line.over?'#e8382a':'';$('heatBtn').hidden=!line;$('heatBtn').textContent=heatOn?T('关闭热力图','Hide heat map'):T('显示过流热力图','Show heat map');
+ $('legend').hidden=!(heatOn&&line);$('hinfo').textContent=heatOn&&line?(heat?T('蓝＝电流密度低，红＝电流集中（窄处或瓶颈）。该路径铜皮电阻约 ','Blue = low current density, red = crowded (narrow spots). Copper path resistance ≈ ')+heat.mohm.toFixed(2)+' mΩ':T('热力图计算中…','Computing heat map…')):''}
+
+/* 在铜皮网格上解电位（共轭梯度），电位梯度即电流密度 */
+function solve(){const{layers,vias,par,W,H,N}=B,k=2,w=W/k|0,h=H/k|0,n=w*h,T0=layers.length*n,M=T0+vias.length,net=base(red),on=new Uint8Array(M),fix=new Int8Array(M),V=new Float64Array(M),nb=Array.from({length:M},()=>null);
+ layers.forEach((L,l)=>{for(let y=0;y<h;y++)for(let x=0;x<w;x++){const lab=L.lab[y*k*W+x*k];if(lab&&find(par,lab)===net)on[l*n+y*w+x]=1}});
+ const link=(a,b)=>{(nb[a]||=[]).push(b);(nb[b]||=[]).push(a)};
+ for(let i=0;i<T0;i++)if(on[i]){const j=i%n;if(j%w<w-1&&on[i+1])link(i,i+1);if(j<n-w&&on[i+w])link(i,i+w)}
+ vias.forEach((v,q)=>{if(find(par,v.lab)!==net)return;const c=new Set();for(const i of v.ring){const p=i%N,m=(i/N|0)*n+Math.min(h-1,p/W/k|0)*w+Math.min(w-1,p%W/k|0);if(on[m])c.add(m)}on[T0+q]=1;c.forEach(m=>link(T0+q,m))});
+ const rad=Math.max(1,.5*B.s/k);
+ for(const[p,val]of[[red,1],[black,-1]]){const l=p.i/N|0,q=p.i%N,cxp=q%W/k,cyp=(q/W|0)/k;let got=0,near=-1,best=1e18;
+  for(let i=l*n;i<(l+1)*n;i++)if(on[i]){const d=Math.hypot((i-l*n)%w-cxp,((i-l*n)/w|0)-cyp);if(d<=rad){fix[i]=val;got++}if(d<best){best=d;near=i}}
+  if(!got&&near>=0)fix[near]=val}
+ for(let i=0;i<M;i++)if(fix[i]>0)V[i]=1;
+ const r=new Float64Array(M),z=new Float64Array(M),d=new Float64Array(M),Ad=new Float64Array(M),free=[];
+ for(let i=0;i<M;i++)if(on[i]&&!fix[i]&&nb[i])free.push(i);
+ let rz=0;for(const i of free){for(const j of nb[i])r[i]+=V[j]-V[i];z[i]=d[i]=r[i]/nb[i].length;rz+=r[i]*z[i]}
+ const stop=rz*1e-10;
+ for(let it=0;it<3000&&rz>stop;it++){let dA=0;for(const i of free){let a=nb[i].length*d[i];for(const j of nb[i])a-=d[j];Ad[i]=a;dA+=d[i]*a}
+  const al=rz/dA;let nz=0;for(const i of free){V[i]+=al*d[i];r[i]-=al*Ad[i];z[i]=r[i]/nb[i].length;nz+=r[i]*z[i]}
+  for(const i of free)d[i]=z[i]+nz/rz*d[i];rz=nz}
+ let cur=0;for(let i=0;i<M;i++)if(fix[i]>0&&nb[i])for(const j of nb[i])cur+=1-V[j];
+ const J=new Float32Array(T0),all=[];
+ for(let i=0;i<T0;i++)if(on[i]&&nb[i]){let gx=0,gy=0;for(const j of nb[i]){if(j>=T0)continue;const e=Math.abs(V[i]-V[j]);if(Math.abs(i-j)===1)gx=Math.max(gx,e);else gy=Math.max(gy,e)}J[i]=Math.hypot(gx,gy);if(!fix[i])all.push(J[i])}
+ all.sort((a,b)=>a-b);const top=all[all.length*.98|0]||1,stops=[[32,80,255],[0,208,160],[255,224,0],[255,24,0]];
+ const c=layers.map((L,l)=>{const cv2=mk(w,h),g=cv2.getContext('2d'),im=g.createImageData(w,h);for(let j=0;j<n;j++){const i=l*n+j;if(!on[i])continue;const t=Math.sqrt(Math.min(1,J[i]/top))*2.999,a=t|0,f=t-a;im.data.set([0,1,2].map(m=>stops[a][m]+(stops[a+1][m]-stops[a][m])*f),j*4);im.data[j*4+3]=255}g.putImageData(im,0,0);return cv2});
+ return{c,w,h,k,mohm:1.72e-8/((+$('um').value||35)*1e-6)/cur*1000}}
+function runHeat(){clearTimeout(hjob);heat=null;bar();draw();if(heatOn&&line)hjob=setTimeout(()=>{heat=solve();bar();draw()},30)}
+
+function update(){clearTimeout(job);clearTimeout(hjob);neck=null;line=null;heat=null;
+ const um=+$('um').value||35,I=+$('amp').value;
+ $('need').textContent=T(`${I} A 至少需要线宽`,`Min. width for ${I} A:`)+` ${(Math.pow(I/k0(),1/.725)/(um/25.4)*.0254).toFixed(2)} mm`;
+ $('list').textContent=items.map((w,i)=>(i+1)+'. '+(w.t==='w'?T('导线','Wire'):T('电池','Battery')+' '+w.v+' V')).join('　');
+ bar();
+ if(!B){$('info').textContent=T('请导入 Gerber 压缩包','Import a Gerber zip');return}const net=netFn(),bats=items.filter(w=>w.t==='b'),pot=new Map(),comp=new Map(),out=[];let bad='';
+ for(const e of bats)if(net(e.a)===net(e.b))bad=T('⚠ 电池正负极短路','⚠ Battery shorted');
+ for(const bt of bats){const root=net(bt.b);if(pot.has(root))continue;pot.set(root,0);comp.set(root,root);const q=[root];
+  while(q.length){const n=q.shift();for(const e of bats){const p=net(e.a),m=net(e.b);
+   for(const[f,t,dv]of[[m,p,e.v],[p,m,-e.v]])if(f===n){const v=pot.get(n)+dv;if(!pot.has(t)){pot.set(t,v);comp.set(t,root);q.push(t)}else if(Math.abs(pot.get(t)-v)>.01)bad||=T('⚠ 电池回路冲突（短路或接反）','⚠ Battery loop conflict (short or reversed)')}}}}
+ if(bad)out.push(bad);
+ let big='----',later;
+ if(red&&black){const p=net(red),q=net(black),A=base(red),C=base(black);
+  if(!bad&&comp.has(p)&&comp.get(p)===comp.get(q))out.push(T('电压 红-黑','Voltage red−black')+` = ${(pot.get(p)-pot.get(q)).toFixed(2)} V`);
+  if(p===q){big=T('导通','CONNECTED');beep();
+   if(A===C)later=()=>{const r=memo(red.i+':'+black.i,()=>widest(red,black)),max=k0()*Math.pow(r.w/.0254*um/25.4,.725);neck=r.p;line={max,w:r.w,over:I>max};runHeat();
+    return[T('最大载流约','Max current ≈')+` ${max.toFixed(1)} A`+(I>max?T(`　⚠ 超过 ${I} A 不安全`,`  ⚠ unsafe at ${I} A`):''),T('瓶颈线宽','Narrowest copper')+` ${r.w.toFixed(2)} mm`+T('（黄圈处）',' (yellow ring)')]};
+   else out.push(T('经模拟导线连通','Connected through a simulated wire'))}
+  else{big=T('OL 断路','OL  OPEN');later=()=>{const g=memo('g'+A+':'+C,()=>gap(A,C));if(g===null)return[];
+    const lim=g>=.78?500:g>=.38?300:g>=.11?100:g>=.04?30:0;
+    return[T('同层最小间距','Min. same-layer gap')+` ${g.toFixed(2)} mm`,lim?T(`参考耐压约 ${lim} V（有阻焊）`,`Rough voltage rating ${lim} V (masked)`):T('间距过小，不建议带压','Gap too small for voltage')]}}}
+ else out.push(!B?'':pend?T('再点第二个点','Click the second point'):T('左键放红表笔，右键放黑表笔','Left-click red, right-click black'));
+ $('big').textContent=bad?T('短路！','SHORT!'):big;$('info').innerText=[...out,later?T('计算中…','Calculating…'):''].join('\n');
+ const rec=x=>{if(red&&black)$('log').prepend([$('big').textContent,...x].join(' · ')+'\n')};if(!later)rec(out);
+ if(later)bar(T('过流能力计算中…','Calculating current limit…'));
+ else if(red&&black)bar(net(red)===net(black)?T('经模拟导线连通，无法估算过流能力','Joined by a simulated wire: no current estimate'):T('两点不在同一线路（断路）','The probes are not on the same net'));
+ if(later)job=setTimeout(()=>{const x=[...out,...later()];$('info').innerText=x.join('\n');rec(x);draw()},30)}
+
+function tint(l,col,root,pad){const key=[l,col,root,pad].join();let c=B.cache.get(key);if(c)return c;
+ const{W,H,N,par}=B,L=B.layers[l];c=mk(W,H);const g=c.getContext('2d'),im=g.createImageData(W,H),d=new Uint32Array(im.data.buffer),v=(0xff000000|col)>>>0;
+ for(let i=0;i<N;i++)if(L.lab[i]&&(!pad||L.mask&&L.mask[i])&&(!root||find(par,L.lab[i])===root))d[i]=v;
+ g.putImageData(im,0,0);B.cache.set(key,c);return c}
+
+function draw(){if(!B)return;const{layers,W,H,s,X,Y,holes,edge,path}=B,pad=$('padv').checked,net=netFn(),vis=layers.map((L,l)=>l).filter(l=>layers[l].on);
+ cx.globalAlpha=1;cx.fillStyle=pad?'#0f5132':'#07110c';cx.fillRect(0,0,W,H);
+ if(pad){cx.strokeStyle='#cfd8cf';cx.lineWidth=2;for(const o of edge)if(o.l){path(cx,o.l);cx.stroke()}cx.fillStyle='#0f5132';cx.fillRect(X(0),0,0,0)}
+ const show=pad?vis.slice(0,1):vis.slice().reverse();
+ show.forEach((l,n)=>{const side=layers[l].side;cx.globalAlpha=n&&!pad?.65:1;
+  /* 颜色为 0xBBGGRR */
+  cx.drawImage(tint(l,pad?0x4ab4dc:side===0?0x3030b0:side===1?0xb05a28:0x388080,0,pad),0,0);
+  cx.globalAlpha=1;
+  if(heat)cx.drawImage(heat.c[l],0,0,heat.w*heat.k,heat.h*heat.k);
+  else for(const[p,col]of[[red,0x4060ff],[black,0xffffff]])if(p){const R=net(p);for(const q of[p,...items.flatMap(w=>w.t==='w'?[w.a,w.b]:[])])if(net(q)===R)cx.drawImage(tint(l,col,base(q),pad),0,0)}});
+ cx.fillStyle='#000';for(const h of holes){cx.beginPath();cx.arc(X(h.x),Y(h.y),h.d*s/2,0,7);cx.fill()}
+ const r=8/view.z,dot=(p,col,t)=>{cx.fillStyle=col;cx.strokeStyle='#000';cx.lineWidth=r/5;cx.beginPath();cx.arc(p.x,p.y,r,0,7);cx.fill();cx.stroke();cx.fillStyle='#000';cx.font=`bold ${r*1.3}px sans-serif`;cx.textAlign='center';cx.textBaseline='middle';cx.fillText(t,p.x,p.y)};
+ for(const w of items){const col=w.t==='w'?'#3fe08a':'#f2b632';cx.strokeStyle=col;cx.lineWidth=r/2;cx.beginPath();cx.moveTo(w.a.x,w.a.y);cx.lineTo(w.b.x,w.b.y);cx.stroke();dot(w.a,col,w.t==='w'?'':'+');dot(w.b,col,w.t==='w'?'':'−')}
+ if(neck!=null){cx.strokeStyle='#ffe600';cx.lineWidth=r/3;cx.beginPath();cx.arc(neck%W,neck/W|0,r*1.6,0,7);cx.stroke()}
+ if(pend)dot(pend,'#f2b632','1');if(red)dot(red,'#ff4b40',T('红','R'));if(black)dot(black,'#ddd',T('黑','B'))}
+
+const view={x:0,y:0,z:1},wrap=$('wrap');
+let raf;const move=()=>{cv.style.transform=`translate(${view.x}px,${view.y}px) scale(${view.z})`;cancelAnimationFrame(raf);raf=requestAnimationFrame(draw)};
+function fit(){if(!B)return;view.z=Math.min(wrap.clientWidth/B.W,wrap.clientHeight/B.H);view.x=(wrap.clientWidth-B.W*view.z)/2;view.y=(wrap.clientHeight-B.H*view.z)/2;move()}
+const redo=()=>{update();draw()};
+wrap.onwheel=e=>{e.preventDefault();const r=wrap.getBoundingClientRect(),mx=e.clientX-r.left,my=e.clientY-r.top,z=Math.max(.1,Math.min(20,view.z*Math.exp(-e.deltaY*.0015))),k=z/view.z;view.x=mx-(mx-view.x)*k;view.y=my-(my-view.y)*k;view.z=z;move()};
+let down=null;
+wrap.oncontextmenu=e=>e.preventDefault();
+wrap.onpointerdown=e=>{e.preventDefault();wrap.setPointerCapture(e.pointerId);down={x:e.clientX,y:e.clientY,vx:view.x,vy:view.y,drag:false}};
+wrap.onpointermove=e=>{if(!down)return;const dx=e.clientX-down.x,dy=e.clientY-down.y;if(down.drag||Math.hypot(dx,dy)>5){down.drag=true;view.x=down.vx+dx;view.y=down.vy+dy;move()}};
+wrap.onpointercancel=()=>down=null;
+wrap.onpointerup=e=>{const d=down;down=null;if(!d||d.drag||!B||e.button===1)return;
+ const r=cv.getBoundingClientRect(),x=(e.clientX-r.left)*B.W/r.width|0,y=(e.clientY-r.top)*B.H/r.height|0;if(x<0||y<0||x>=B.W||y>=B.H)return;
+ const p=probeAt(x,y);if(!p.lab){$('info').textContent=$('padv').checked?T('这里没有焊盘','No pad here'):T('这里没有铜皮','No copper here');return}
+ if(mode==='p'){const black_=e.button===2||e.pointerType==='touch'&&red&&!black;if(black_)black=p;else{red=p;if(e.pointerType==='touch')black=null}}
+ else if(!pend)pend=p;else{items.push({t:mode,a:pend,b:p,v:+$('volt').value});pend=null}
+ redo()};
+for(const b of $('modes').children)b.onclick=()=>{mode=b.dataset.m;pend=null;for(const o of $('modes').children)o.classList.toggle('on',o===b)};
+$('undo').onclick=()=>{items.pop();pend=null;redo()};
+$('clear').onclick=()=>{items=[];red=black=pend=null;redo()};
+$('fit').onclick=fit;
+$('heatBtn').onclick=()=>{heatOn=!heatOn;runHeat()};
+$('padv').onchange=()=>{draw();if($('padv').checked&&B&&!B.layers.some(L=>L.mask))$('info').textContent=T('压缩包里没有阻焊层（.GTS/.GBS），无法显示焊盘','No solder mask files (.GTS/.GBS), so pads cannot be shown')};
+for(const id of['amp','um','dt'])$(id).onchange=redo;
+const open_=async files=>{$('big').textContent=T('解析中','Reading');await new Promise(r=>setTimeout(r,30));try{await load(files)}catch(err){$('big').textContent='----';$('info').textContent=T('导入失败：','Import failed: ')+err.message}};
+$('file').onchange=e=>open_([...e.target.files]);
+wrap.ondragover=e=>e.preventDefault();
+wrap.ondrop=e=>{e.preventDefault();open_([...e.dataTransfer.files])};
+onkeydown=e=>{if(e.target.matches('input[type=number]'))return;
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();$('undo').click()}
+ else if(e.key==='Escape'){red=black=pend=null;redo()}
+ else if(e.key.toLowerCase()==='f')fit()};
+function setLang(){for(const el of document.querySelectorAll('[data-en]')){el.dataset.zh||=el.textContent;el.textContent=el.dataset[lang]}
+ document.documentElement.lang=lang==='en'?'en':'zh-CN';document.title=T('PCB 虚拟万用表','PCB Virtual Multimeter');$('lang').textContent=T('English','中文');redo()}
+$('lang').onclick=()=>{lang=T('en','zh');try{localStorage.setItem('lang',lang)}catch(e){}setLang()};
+setLang();
+</script></body></html>
