@@ -25,8 +25,9 @@ h1{font-size:19px;margin:0 0 8px}
 <button id="lang" style="float:right">English</button><h1 data-en="PCB Virtual Multimeter">PCB 虚拟万用表</h1>
 <div id="meter"><div id="big">----</div><div id="info">请导入 Gerber 压缩包</div></div>
 <section><input type="file" id="file" multiple><br><small><span data-en="Left-click: red probe. Right-click: black probe. Wheel zooms, drag pans. Drop a Gerber zip on the board. Keys: F fit, Esc clear probes, Ctrl+Z undo.">左键红表笔，右键黑表笔；滚轮缩放，按住拖动移动。</span></small></section>
-<section><span id="modes"><button data-m="p" class="on" data-en="Probe">表笔</button> <button data-m="w" data-en="Wire">导线</button> <button data-m="b" data-en="Battery">电池</button></span> <input type="number" id="volt" value="3.7" step="0.1"> V
-<br><button id="undo" data-en="Undo">撤销</button> <button id="clear" data-en="Clear">清除</button> <label><input type="checkbox" id="beep" checked><span data-en="Beep">蜂鸣</span></label><div id="list"></div></section>
+<section><span id="modes"><button data-m="p" class="on" data-en="Probe">表笔</button> <button data-m="w" data-en="Wire">导线</button> <button data-m="b" data-en="Battery">电池</button> <button data-m="c" data-en="Hobby charger">航模充电器</button></span> <input type="number" id="volt" value="3.7" step="0.1"> V
+<br><label><input type="checkbox" id="real" checked><span data-en="Realistic cell">模拟真实电池</span></label><br><span data-en="Capacity">容量</span> <input type="number" id="cap_" value="2.5" step="0.1" min="0.1"> Ah　<span data-en="Charge">电量</span> <input type="number" id="soc" value="30" min="0" max="100"> %　<span data-en="Resistance">内阻</span> <input type="number" id="ri" value="30" min="1"> mΩ<br><button id="undo" data-en="Undo">撤销</button> <button id="clear" data-en="Clear">清除</button> <label><input type="checkbox" id="beep" checked><span data-en="Beep">蜂鸣</span></label><div id="list"></div></section>
+<section><b data-en="Charging">充电</b><br><span data-en="Series cells">串数</span> <input type="number" id="ns" value="4" min="1" max="16">　<span data-en="Charge current">充电电流</span> <input type="number" id="ci" value="2" step="0.5" min="0.1"> A<br><span data-en="Speed">倍速</span> <select id="speed"><option>1</option><option>10</option><option selected>60</option><option>300</option><option>1000</option></select> ×　<button id="go" data-en="Start charging">开始充电</button><br><small data-en="Click main + then main −, then the balance plug points: pack negative first, then each cell positive (cells + 1).">先点主充线正极、负极，再点平衡头：总负开始，依次每节正极（共串数+1 个点）。</small><div id="bmax" style="font-weight:700;font-size:16px"></div><div id="sim" style="white-space:pre-wrap;font-variant-numeric:tabular-nums"></div></section>
 <section><label><input type="checkbox" id="padv"><span data-en="Pads only">只看焊盘（实物样子）</span></label><div id="layers"></div><button id="fit" data-en="Fit view">适应窗口</button></section>
 <section><span data-en="Current">电流</span> <input type="number" id="amp" value="5" step="0.5"> A　<span data-en="Temp rise">温升</span> <input type="number" id="dt" value="10"> ℃<br><span data-en="Copper">铜厚</span> <input type="number" id="um" value="35" step="5" min="1"> <span data-en="µm (35 µm = 1 oz)">µm（35 µm = 1 oz）</span><div id="need"></div></section>
 <section><b data-en="Measurement log">测量记录</b><div id="log" style="max-height:140px;overflow:auto;white-space:pre-line"></div></section>
@@ -39,7 +40,7 @@ const $=id=>document.getElementById(id),cv=$('cv'),cx=cv.getContext('2d');
 let lang='zh';try{lang=localStorage.getItem('lang')||((navigator.language||'zh').startsWith('zh')?'zh':'en')}catch(e){}
 const T=(z,e)=>lang==='en'?e:z;
 let B=null,mode='p',red=null,black=null,pend=null,neck=null,items=[];
-let heat=null,heatOn=false,line=null,hjob;
+let tapList=[],heat=null,heatOn=false,line=null,hjob;
 
 function calc(s,v){let i=0;const t=s.replace(/\s/g,'').match(/\d*\.?\d+|\$\d+|[-+xX\/()]/g)||[];
  const f=()=>{const c=t[i++];if(c==='-')return -f();if(c==='+')return f();if(c==='('){const r=e();i++;return r}return c[0]==='$'?(v[c.slice(1)]||0):+c};
@@ -139,7 +140,7 @@ async function load(files){
    for(let a=0;a<6.28;a+=.3){const px=Math.round(cX+r*Math.cos(a)),py=Math.round(cY+r*Math.sin(a));
     if(px>=0&&px<W&&py>=0&&py<H)layers.forEach((L,l)=>{const i=py*W+px;if(L.lab[i])ring.push([l*N+i,L.lab[i]])})}}
   ring.forEach(q=>par[find(par,q[1])]=find(par,ring[0][1]));if(ring.length)vias.push({ring:ring.map(q=>q[0]),lab:ring[0][1]})}
- B={layers,holes,vias,par,W,H,N,s,X,Y,edge,path,cache:new Map(),memo:new Map()};red=black=pend=neck=null;items=[];cv.width=W;cv.height=H;
+ tapList=[];B={layers,holes,vias,par,W,H,N,s,X,Y,edge,path,cache:new Map(),memo:new Map()};red=black=pend=neck=null;items=[];cv.width=W;cv.height=H;
  $('layers').innerHTML='';layers.forEach(L=>{const l=document.createElement('label'),c=document.createElement('input');c.type='checkbox';c.checked=true;c.onchange=()=>{L.on=c.checked;draw()};const n=document.createElement('span'),ext=L.n.split('.').pop();n.dataset.en=L.side===0?'Top':L.side===1?'Bottom':'Inner '+ext;n.textContent=L.side===0?'顶层':L.side===1?'底层':'内层 '+ext;l.append(c,n);$('layers').append(l)});
  fit();setLang();$('log').textContent=''}
 
@@ -209,10 +210,10 @@ function solve(){const{layers,vias,par,W,H,N}=B,k=2,w=W/k|0,h=H/k|0,n=w*h,T0=lay
  return{c,w,h,k,mohm:1.72e-8/((+$('um').value||35)*1e-6)/cur*1000}}
 function runHeat(){clearTimeout(hjob);heat=null;bar();draw();if(heatOn&&line)hjob=setTimeout(()=>{heat=solve();bar();draw()},30)}
 
-function update(){clearTimeout(job);clearTimeout(hjob);neck=null;line=null;heat=null;
+function update(){setTimeout(()=>showMax(),30);clearTimeout(job);clearTimeout(hjob);neck=null;line=null;heat=null;
  const um=+$('um').value||35,I=+$('amp').value;
  $('need').textContent=T(`${I} A 至少需要线宽`,`Min. width for ${I} A:`)+` ${(Math.pow(I/k0(),1/.725)/(um/25.4)*.0254).toFixed(2)} mm`;
- $('list').textContent=items.map((w,i)=>(i+1)+'. '+(w.t==='w'?T('导线','Wire'):T('电池','Battery')+' '+w.v+' V')).join('　');
+ $('list').textContent=items.map((w,i)=>(i+1)+'. '+(w.t==='w'?T('导线','Wire'):w.t==='c'?(w.taps?T('航模充电器（含平衡头）','Charger + balance plug'):T('充电器（未接平衡头）','Charger (no balance plug)'))+' '+w.vset.toFixed(1)+' V':T('电池','Battery')+' '+w.v.toFixed(2)+' V')).join('　');
  bar();
  if(!B){$('info').textContent=T('请导入 Gerber 压缩包','Import a Gerber zip');return}const net=netFn(),bats=items.filter(w=>w.t==='b'),pot=new Map(),comp=new Map(),out=[];let bad='';
  for(const e of bats)if(net(e.a)===net(e.b))bad=T('⚠ 电池正负极短路','⚠ Battery shorted');
@@ -256,7 +257,8 @@ function draw(){if(!B)return;const{layers,W,H,s,X,Y,holes,edge,path}=B,pad=$('pa
  const r=8/view.z,dot=(p,col,t)=>{cx.fillStyle=col;cx.strokeStyle='#000';cx.lineWidth=r/5;cx.beginPath();cx.arc(p.x,p.y,r,0,7);cx.fill();cx.stroke();cx.fillStyle='#000';cx.font=`bold ${r*1.3}px sans-serif`;cx.textAlign='center';cx.textBaseline='middle';cx.fillText(t,p.x,p.y)};
  for(const w of items){const col=w.t==='w'?'#3fe08a':'#f2b632';cx.strokeStyle=col;cx.lineWidth=r/2;cx.beginPath();cx.moveTo(w.a.x,w.a.y);cx.lineTo(w.b.x,w.b.y);cx.stroke();dot(w.a,col,w.t==='w'?'':'+');dot(w.b,col,w.t==='w'?'':'−')}
  if(neck!=null){cx.strokeStyle='#ffe600';cx.lineWidth=r/3;cx.beginPath();cx.arc(neck%W,neck/W|0,r*1.6,0,7);cx.stroke()}
- if(pend)dot(pend,'#f2b632','1');if(red)dot(red,'#ff4b40',T('红','R'));if(black)dot(black,'#ddd',T('黑','B'))}
+ tapList.forEach((p,i)=>dot(p,'#6cf',String(i)));for(const w of items)if(w.taps)w.taps.forEach((p,i)=>dot(p,'#6cf',String(i)));
+ if(pend&&!tapList.length)dot(pend,'#f2b632','1');if(red)dot(red,'#ff4b40',T('红','R'));if(black)dot(black,'#ddd',T('黑','B'))}
 
 const view={x:0,y:0,z:1},wrap=$('wrap');
 let raf;const move=()=>{cv.style.transform=`translate(${view.x}px,${view.y}px) scale(${view.z})`;cancelAnimationFrame(raf);raf=requestAnimationFrame(draw)};
@@ -272,11 +274,13 @@ wrap.onpointerup=e=>{const d=down;down=null;if(!d||d.drag||!B||e.button===1)retu
  const r=cv.getBoundingClientRect(),x=(e.clientX-r.left)*B.W/r.width|0,y=(e.clientY-r.top)*B.H/r.height|0;if(x<0||y<0||x>=B.W||y>=B.H)return;
  const p=probeAt(x,y);if(!p.lab){$('info').textContent=$('padv').checked?T('这里没有焊盘','No pad here'):T('这里没有铜皮','No copper here');return}
  if(mode==='p'){const black_=e.button===2||e.pointerType==='touch'&&red&&!black;if(black_)black=p;else{red=p;if(e.pointerType==='touch')black=null}}
- else if(!pend)pend=p;else{items.push({t:mode,a:pend,b:p,v:+$('volt').value});pend=null}
+ else if(mode==='c'&&items.some(x=>x.t==='c'&&!x.taps)){const n=Math.max(1,+$('ns').value|0);tapList.push(p);if(tapList.length>n){items.find(x=>x.t==='c').taps=tapList;tapList=[]}}
+ else if(!pend)pend=p;else{if(mode==='c'){items=items.filter(x=>x.t!=='c');tapList=[];items.push({t:'c',a:pend,b:p,vset:(+$('ns').value||1)*4.2,imax:+$('ci').value||1})}
+  else{const real=mode==='b'&&$('real').checked,soc=Math.min(100,Math.max(0,+$('soc').value))/100,v0=+$('volt').value;items.push({t:mode,a:pend,b:p,real,soc,cap:Math.max(.1,+$('cap_').value||2.5),r:Math.max(1,+$('ri').value||30)/1000,v0,v:real?ocv(soc):v0})}pend=null}
  redo()};
-for(const b of $('modes').children)b.onclick=()=>{mode=b.dataset.m;pend=null;for(const o of $('modes').children)o.classList.toggle('on',o===b)};
-$('undo').onclick=()=>{items.pop();pend=null;redo()};
-$('clear').onclick=()=>{items=[];red=black=pend=null;redo()};
+for(const b of $('modes').children)b.onclick=()=>{mode=b.dataset.m;pend=null;tapList=[];for(const o of $('modes').children)o.classList.toggle('on',o===b)};
+$('undo').onclick=()=>{tapList=[];items.pop();pend=null;redo()};
+$('clear').onclick=()=>{tapList=[];items=[];red=black=pend=null;redo()};
 $('fit').onclick=fit;
 $('heatBtn').onclick=()=>{heatOn=!heatOn;runHeat()};
 $('padv').onchange=()=>{draw();if($('padv').checked&&B&&!B.layers.some(L=>L.mask))$('info').textContent=T('压缩包里没有阻焊层（.GTS/.GBS），无法显示焊盘','No solder mask files (.GTS/.GBS), so pads cannot be shown')};
@@ -290,7 +294,56 @@ onkeydown=e=>{if(e.target.matches('input[type=number]'))return;
  else if(e.key==='Escape'){red=black=pend=null;redo()}
  else if(e.key.toLowerCase()==='f')fit()};
 function setLang(){for(const el of document.querySelectorAll('[data-en]')){el.dataset.zh||=el.textContent;el.textContent=el.dataset[lang]}
- document.documentElement.lang=lang==='en'?'en':'zh-CN';document.title=T('PCB 虚拟万用表','PCB Virtual Multimeter');$('lang').textContent=T('English','中文');redo()}
+ document.documentElement.lang=lang==='en'?'en':'zh-CN';if(!timer)$('go').textContent=T('开始充电','Start charging');document.title=T('PCB 虚拟万用表','PCB Virtual Multimeter');$('lang').textContent=T('English','中文');redo()}
+/* ---- 充电模拟 ---- */
+const curve=[[0,3],[.1,3.55],[.2,3.7],[.4,3.8],[.6,3.9],[.8,4.05],[.9,4.12],[1,4.2],[1.2,4.6]];
+function ocv(s){for(let i=1;i<curve.length;i++)if(s<=curve[i][0]||i===curve.length-1){const[a,u]=curve[i-1],[b,v]=curve[i];return u+(v-u)*(s-a)/(b-a)}}
+function circuit(net,cells,cp,cm,I,bleed){const id=new Map(),ix=p=>{const n=net(p);if(!id.has(n))id.set(n,id.size);return id.get(n)};
+ const es=cells.map(c=>[ix(c.a),ix(c.b),c]),bs=bleed.map(([a,b,i])=>[ix(a),ix(b),i]),p=ix(cp),m=ix(cm),n=id.size,G=Array.from({length:n},(_,i)=>{const r=new Array(n+1).fill(0);r[i]=1e-9;return r});
+ for(const[a,b,c]of es){const g=1/(c.real?c.r:.02),E=c.real?ocv(c.soc):c.v0;G[a][a]+=g;G[b][b]+=g;G[a][b]-=g;G[b][a]-=g;G[a][n]+=g*E;G[b][n]-=g*E}
+ for(const[a,b,i]of bs){G[a][n]-=i;G[b][n]+=i}G[p][n]+=I;G[m][n]-=I;
+ for(let c=0;c<n;c++){let q=c;for(let r=c+1;r<n;r++)if(Math.abs(G[r][c])>Math.abs(G[q][c]))q=r;[G[c],G[q]]=[G[q],G[c]];for(let r=0;r<n;r++)if(r!==c&&G[r][c]){const f=G[r][c]/G[c][c];for(let k=c;k<=n;k++)G[r][k]-=f*G[c][k]}}
+ return x=>{const i=ix(x);return i<n?G[i][n]/G[i][i]:0}}
+
+function step(net,cells,ch,sec){
+ if(cells.some(c=>net(c.a)===net(c.b)))return{err:T('电芯正负极被短路','A cell is shorted')};
+ if(net(ch.a)===net(ch.b))return{err:T('充电器正负极短路','Charger leads are shorted')};
+ const taps=ch.taps||[ch.b,ch.a],pairs=taps.slice(1).map((t,i)=>[t,taps[i]]);let bleed=[];
+ let U=circuit(net,cells,ch.a,ch.b,0,[]);
+ if(ch.taps){const d=pairs.map(([p,m])=>U(p)-U(m));if(d.some(v=>v<2.5||v>4.6))return{err:T('平衡线接错或缺电芯：应从总负开始依次点','Balance leads wrong or a cell is missing: start at pack negative')+` (${d.map(v=>v.toFixed(2)).join(' / ')} V)`};
+  const low=Math.min(...d);bleed=pairs.filter((_,i)=>d[i]-low>.005).map(([p,m])=>[p,m,Math.min(.3,ch.imax/2)])}
+ const U0=circuit(net,cells,ch.a,ch.b,0,bleed),U1=circuit(net,cells,ch.a,ch.b,1,bleed);
+ const lim=[[ch.a,ch.b,ch.vset],...(ch.taps?pairs.map(([p,m])=>[p,m,4.2]):[])];let I=ch.imax;
+ for(const[p,m,v]of lim){const v0=U0(p)-U0(m),k=U1(p)-U1(m)-v0;if(k>1e4)return{err:T('充电回路不通（断路）','Charging loop is open')};if(k>1e-9)I=Math.min(I,Math.max(0,(v-v0)/k))}
+ U=circuit(net,cells,ch.a,ch.b,I,bleed);
+ const info=cells.map(c=>{const v=U(c.a)-U(c.b),i=(v-(c.real?ocv(c.soc):c.v0))/(c.real?c.r:.02);if(c.real){c.soc=Math.max(0,c.soc+i*sec/3600/c.cap);c.v=v}return{c,v,i}});
+ return{U,I,info,bal:bleed.length,vt:U(ch.a)-U(ch.b),done:I<ch.imax*.05&&!bleed.length}}
+
+let timer=null,simT=0;
+const stop=()=>{clearInterval(timer);timer=null;$('go').textContent=T('开始充电','Start charging')};
+/* 板子限流：主充电流路径上（充电器、电芯端子之间）最窄铜皮 */
+function boardMax(){const pts=items.flatMap(x=>x.t==='c'||x.t==='b'?[x.a,x.b]:[]);let m=Infinity;
+ pts.forEach((p,i)=>pts.slice(i+1).forEach(q=>{if(p.i!==q.i&&base(p)===base(q)){const w=memo(p.i+':'+q.i,()=>widest(p,q)).w;m=Math.min(m,k0()*Math.pow(w/.0254*(+$('um').value||35)/25.4,.725))}}));
+ return m}
+function showMax(){if(!B||!items.some(x=>x.t==='c')||!items.some(x=>x.t==='b')){$('bmax').textContent='';return Infinity}
+ const m=boardMax(),set=+$('ci').value||1;
+ $('bmax').textContent=m===Infinity?T('板子限流：充电路径上没有铜皮，无法估算','Board limit: no copper on the charging path to estimate'):T('板子最大可设充电电流 ','Board max charge current: ')+m.toFixed(1)+' A'+(set>m?T(`（已把 ${set} A 限制到此值）`,` (${set} A capped to this)`):'');
+ $('bmax').style.color=set>m?'#e8382a':'';return m}
+$('ci').onchange=showMax;
+$('go').onclick=()=>{if(timer)return stop();
+ const ch=items.find(x=>x.t==='c');if(!ch){$('sim').textContent=T('请先放置充电器和电池','Place a charger and cells first');return}
+ const limit=showMax();simT=0;let over=false;$('go').textContent=T('停止','Stop');
+ timer=setInterval(()=>{if(!items.includes(ch))return stop();ch.imax=Math.min(+$('ci').value||1,limit);const net=netFn(),cells=items.filter(x=>x.t==='b');let r;
+  const sec=.2*+$('speed').value;for(let t=0;t<sec;t+=5){const d=Math.min(5,sec-t);r=step(net,cells,ch,d);if(r.err||r.done)break;simT+=d}
+  if(r.err){$('sim').textContent='⚠ '+r.err;return stop()}
+  over||=r.info.some(x=>x.v>4.25);
+  $('sim').textContent=[`${r.done?T('✓ 充电完成','✓ Charge complete'):T('充电中','Charging')}  ${(simT/60).toFixed(1)} min`,
+   `${r.vt.toFixed(2)} V  ${r.I.toFixed(2)} A${r.bal?T(`  均衡中 ${r.bal} 节`,`  balancing ${r.bal}`):''}`,
+   ...r.info.map((x,i)=>`#${i+1} ${x.v.toFixed(3)} V  ${x.i.toFixed(2)} A${x.c.real?`  ${(x.c.soc*100).toFixed(0)}%`:''}${x.v>4.25?T(' ⚠过充',' ⚠ OVERCHARGE'):''}`),
+   ...(over?[T('⚠ 出现过充：真实电池会有起火危险，请用平衡充或保护板','⚠ Overcharge occurred: a fire risk with real cells. Use balancing or a BMS')]:[]),...(ch.taps?[]:[T('⚠ 未接平衡头：不做均衡','⚠ No balance plug: no balancing')])].join('\n');
+  if(red&&black)$('info').textContent=$('info').textContent.replace(/(电压 红-黑|Voltage red−black) = .*/,(_,a)=>`${a} = ${(r.U(red)-r.U(black)).toFixed(2)} V`);
+  if(r.done)stop()},200)};
+
 $('lang').onclick=()=>{lang=T('en','zh');try{localStorage.setItem('lang',lang)}catch(e){}setLang()};
 setLang();
 </script></body></html>
